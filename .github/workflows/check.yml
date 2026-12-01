@@ -1,0 +1,51 @@
+name: Доступність сайтів
+
+# Кожні 10 хв перевіряє сайти Law Algorithm. Після двох збоїв поспіль відкриває issue «Недоступно: <сайт>» —
+# GitHub надсилає власнику лист. Після відновлення закриває issue з коментарем. Публічний репозиторій: Actions безоплатні.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Перевірка
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          check() { # назва, адреса, очікуваний текст
+            local name="$1" url="$2" want="$3" ok=0 code body
+            for i in 1 2; do
+              body=$(curl -sS -m 20 -A "LawAlgorithm-status (+https://github.com/$REPO)" -w '\n%{http_code}' "$url" 2>/dev/null) || body=$'\n000'
+              code=${body##*$'\n'}
+              if [ "$code" = "200" ] && printf '%s' "$body" | grep -q "$want"; then ok=1; break; fi
+              sleep 20
+            done
+            local title="Недоступно: $name"
+            local num=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+            if [ "$ok" = 1 ]; then
+              [ -n "$num" ] && gh issue close "$num" -R "$REPO" -c "Відновлено $(TZ=Europe/Kyiv date '+%d.%m.%Y %H:%M') (Київ)."
+              echo "OK $name"
+            else
+              echo "::warning::$name: HTTP $code"
+              [ -z "$num" ] && gh issue create -R "$REPO" -t "$title" -b "$url відповідає HTTP $code (дві спроби з інтервалом 20 с), $(TZ=Europe/Kyiv date '+%d.%m.%Y %H:%M') (Київ). Issue закриється сам, коли сайт відновиться."
+            fi
+            return 0
+          }
+          check "courtcases.app" "https://courtcases.app/v1/health" '"ok":true'
+          check "courtcases.app (сторінка)" "https://courtcases.app/" "Судові справи"
+          check "doubletaxation.app" "https://doubletaxation.app/" "DoubleTaxation"
+          check "lawalgorithm.com" "https://lawalgorithm.com/" "Law Algorithm"
